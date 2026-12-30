@@ -1,0 +1,321 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-sans: "DM Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+:root {
+  color-scheme: dark;
+  --body-bg: #070708;
+  --accent-text: #f4f4f5;
+  --accent-soft: #e4e4e7;
+  --accent-orb: linear-gradient(135deg, #ffffff 0%, #d4d4d8 52%, #52525b 100%);
+  --accent-orb-shadow: 0 0 12px rgba(255, 255, 255, 0.42);
+  --chart-primary: #ffffff;
+  --chart-secondary: rgba(255, 255, 255, 0.34);
+  --chart-grid: rgba(255, 255, 255, 0.10);
+  --chart-tooltip-bg: rgba(18, 18, 20, 0.94);
+  --chart-tooltip-border: rgba(255, 255, 255, 0.22);
+  --icon-bubble-bg: rgba(255, 255, 255, 0.14);
+  --icon-bubble-text: #ffffff;
+  --switch-on: #f4f4f5;
+  --switch-thumb-on: #09090b;
+  --progress-track: rgba(255, 255, 255, 0.14);
+  --progress-fill: linear-gradient(90deg, rgba(255, 255, 255, 0.92) 0%, #ffffff 100%);
+  --progress-glow: 0 0 14px rgba(255, 255, 255, 0.38);
+}
+
+:root[data-theme="glacier"] {
+  --body-bg: #546c80;
+  --accent-text: #e0f2fe;
+  --accent-soft: #bae6fd;
+  --accent-orb: linear-gradient(135deg, #ffffff 0%, #bae6fd 52%, #60a5fa 100%);
+  --accent-orb-shadow: 0 0 14px rgba(147, 197, 253, 0.65);
+  --chart-primary: #ffffff;
+  --chart-secondary: #93c5fd;
+  --chart-grid: rgba(255, 255, 255, 0.16);
+  --chart-tooltip-bg: rgba(34, 48, 62, 0.92);
+  --chart-tooltip-border: rgba(255, 255, 255, 0.28);
+  --icon-bubble-bg: rgba(255, 255, 255, 0.85);
+  --icon-bubble-text: #334155;
+  --switch-on: #bae6fd;
+  --switch-thumb-on: #0f172a;
+  --progress-track: rgba(255, 255, 255, 0.20);
+  --progress-fill: linear-gradient(90deg, #bae6fd 0%, #ffffff 100%);
+  --progress-glow: 0 0 14px rgba(186, 230, 253, 0.55);
+}
+
+body {
+  font-family: var(--font-sans);
+  background-color: var(--body-bg);
+  color: #f8fafc;
+  letter-spacing: 0.005em;
+  overflow: hidden;
+  transition: background-color 280ms ease;
+}
+
+h1, h2, h3, h4, .font-display {
+  font-family: var(--font-display);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ============================================================
+   DEFAULT: Obsidian Smoked Dark Glass (Reference Image Match)
+   Layered diagonal monochrome glass silhouettes + rim light
+   ============================================================ */
+.liquid-backdrop {
+  background-color: #060607;
+  background-image:
+    radial-gradient(60% 48% at 22% 18%, rgba(255, 255, 255, 0.07) 0%, rgba(255, 255, 255, 0.02) 44%, transparent 72%),
+    radial-gradient(50% 44% at 78% 72%, rgba(255, 255, 255, 0.05) 0%, transparent 70%),
+    linear-gradient(125deg, #161618 0%, #09090b 46%, #050506 100%);
+}
+
+/* Subtle diagonal architectural curved glass plane rim */
+.liquid-backdrop::before {
+  content: "";
+  position: fixed;
+  top: -18vh;
+  left: -26vw;
+  width: 82vw;
+  height: 118vh;
+  border-radius: 68px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: linear-gradient(130deg, rgba(255, 255, 255, 0.05) 0%, rgba(255, 255, 255, 0.01) 45%, transparent 75%);
+  transform: rotate(-16deg);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    42px 0 90px -40px rgba(255, 255, 255, 0.06);
+  pointer-events: none;
+  z-index: 0;
+}
+
+.liquid-backdrop::after {
+  content: "";
+  position: fixed;
+  top: 6vh;
+  left: -38vw;
+  width: 72vw;
+  height: 110vh;
+  border-radius: 64px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.035) 0%, transparent 60%);
+  transform: rotate(-16deg);
+  pointer-events: none;
+  z-index: 0;
+}
+
+/* Smoked Dark Glass Card */
+.glass-panel {
+  background: linear-gradient(
+    152deg,
+    rgba(46, 46, 50, 0.62) 0%,
+    rgba(22, 22, 25, 0.72) 55%,
+    rgba(34, 34, 38, 0.66) 100%
+  );
+  backdrop-filter: blur(28px) saturate(120%);
+  -webkit-backdrop-filter: blur(28px) saturate(120%);
+  border: 1px solid rgba(255, 255, 255, 0.17);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.24),
+    inset 0 -1px 0 0 rgba(255, 255, 255, 0.06),
+    0 20px 44px -18px rgba(0, 0, 0, 0.72);
+}
+
+.glass-row {
+  background: linear-gradient(
+    140deg,
+    rgba(255, 255, 255, 0.09) 0%,
+    rgba(255, 255, 255, 0.04) 100%
+  );
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.18),
+    0 8px 20px -12px rgba(0, 0, 0, 0.65);
+}
+
+.glass-capsule {
+  background: linear-gradient(
+    180deg,
+    rgba(40, 40, 44, 0.78) 0%,
+    rgba(20, 20, 22, 0.84) 100%
+  );
+  backdrop-filter: blur(30px) saturate(125%);
+  -webkit-backdrop-filter: blur(30px) saturate(125%);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  box-shadow:
+    inset 0 1px 0.5px 0 rgba(255, 255, 255, 0.28),
+    0 18px 36px -14px rgba(0, 0, 0, 0.78);
+}
+
+.glass-notch {
+  background: linear-gradient(
+    160deg,
+    rgba(24, 24, 27, 0.90) 0%,
+    rgba(12, 12, 14, 0.92) 100%
+  );
+  backdrop-filter: blur(34px);
+  -webkit-backdrop-filter: blur(34px);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.26),
+    0 24px 52px -16px rgba(0, 0, 0, 0.85);
+}
+
+.glass-island-pill {
+  background: rgba(10, 10, 12, 0.94);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.2),
+    0 8px 20px -6px rgba(0, 0, 0, 0.65);
+}
+
+/* Theme-adaptive utility helpers */
+.theme-orb {
+  background: var(--accent-orb);
+  box-shadow: var(--accent-orb-shadow);
+}
+
+.theme-icon-bubble {
+  background-color: var(--icon-bubble-bg);
+  color: var(--icon-bubble-text);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+.theme-accent-text {
+  color: var(--accent-text);
+}
+
+.theme-progress-track {
+  background-color: var(--progress-track);
+}
+
+.theme-progress-fill {
+  background: var(--progress-fill);
+  box-shadow: var(--progress-glow);
+}
+
+/* ============================================================
+   ALTERNATE: Misty Glacier-Blue Frosted Daylight Glass
+   ============================================================ */
+:root[data-theme="glacier"] .liquid-backdrop {
+  background-color: #536b7f;
+  background-image:
+    radial-gradient(62% 52% at 18% 14%, rgba(214, 228, 240, 0.50) 0%, rgba(154, 178, 198, 0.24) 44%, transparent 74%),
+    radial-gradient(54% 48% at 86% 24%, rgba(122, 162, 198, 0.44) 0%, rgba(78, 108, 134, 0.20) 48%, transparent 76%),
+    radial-gradient(68% 50% at 62% 88%, rgba(210, 220, 228, 0.42) 0%, rgba(132, 152, 168, 0.20) 48%, transparent 78%),
+    radial-gradient(46% 36% at 14% 82%, rgba(92, 120, 146, 0.46) 0%, transparent 72%),
+    linear-gradient(155deg, #647e94 0%, #4d6479 44%, #6a7f90 80%, #8093a2 100%);
+}
+
+:root[data-theme="glacier"] .liquid-backdrop::before {
+  top: -12vw;
+  left: -8vw;
+  width: 48vw;
+  height: 48vw;
+  border-radius: 9999px;
+  border: none;
+  box-shadow: none;
+  transform: none;
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.26) 0%, rgba(190, 215, 236, 0.10) 42%, transparent 70%);
+}
+
+:root[data-theme="glacier"] .liquid-backdrop::after {
+  display: none;
+}
+
+:root[data-theme="glacier"] .glass-panel {
+  background: linear-gradient(
+    145deg,
+    rgba(255, 255, 255, 0.26) 0%,
+    rgba(255, 255, 255, 0.12) 52%,
+    rgba(255, 255, 255, 0.18) 100%
+  );
+  backdrop-filter: blur(28px) saturate(155%);
+  -webkit-backdrop-filter: blur(28px) saturate(155%);
+  border: 1px solid rgba(255, 255, 255, 0.42);
+  box-shadow:
+    inset 0 1.5px 0 0 rgba(255, 255, 255, 0.56),
+    inset 0 -1px 0 0 rgba(255, 255, 255, 0.14),
+    0 20px 44px -18px rgba(24, 40, 58, 0.34);
+}
+
+:root[data-theme="glacier"] .glass-row {
+  background: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.22) 0%,
+    rgba(255, 255, 255, 0.09) 100%
+  );
+  backdrop-filter: blur(20px) saturate(145%);
+  -webkit-backdrop-filter: blur(20px) saturate(145%);
+  border: 1px solid rgba(255, 255, 255, 0.36);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.48),
+    0 10px 24px -14px rgba(24, 40, 58, 0.28);
+}
+
+:root[data-theme="glacier"] .glass-capsule {
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.28) 0%,
+    rgba(255, 255, 255, 0.14) 100%
+  );
+  backdrop-filter: blur(30px) saturate(165%);
+  -webkit-backdrop-filter: blur(30px) saturate(165%);
+  border: 1px solid rgba(255, 255, 255, 0.48);
+  box-shadow:
+    inset 0 1.5px 0.5px 0 rgba(255, 255, 255, 0.60),
+    0 16px 36px -14px rgba(22, 36, 52, 0.36);
+}
+
+:root[data-theme="glacier"] .glass-notch {
+  background: linear-gradient(
+    155deg,
+    rgba(42, 58, 74, 0.72) 0%,
+    rgba(56, 76, 96, 0.66) 100%
+  );
+  backdrop-filter: blur(34px) saturate(160%);
+  -webkit-backdrop-filter: blur(34px) saturate(160%);
+  border: 1px solid rgba(255, 255, 255, 0.44);
+  box-shadow:
+    inset 0 1.5px 0 0 rgba(255, 255, 255, 0.52),
+    0 24px 52px -16px rgba(15, 26, 38, 0.48);
+}
+
+:root[data-theme="glacier"] .glass-island-pill {
+  background: rgba(15, 20, 26, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.22);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.38);
+}

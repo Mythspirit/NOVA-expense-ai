@@ -1,0 +1,6 @@
+{
+  "name": "Pocket Ledger",
+  "description": "Multilingual voice-enabled expense tracker with weekly AI summaries, spending control tips, and local folder storage.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
