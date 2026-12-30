@@ -130,6 +130,7 @@ export function createDefaultLedgerData(): LocalLedgerData {
       weeklyBudget: 0,
       languagePreference: 'en-US',
       voiceLanguage: 'ne-NP',
+      addressAs: 'sir',
       speakReplies: true,
       wakeWordEnabled: false,
     },

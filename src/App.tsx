@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   BarChart3,
   CalendarDays,
@@ -65,6 +66,7 @@ import { ExpenseModal } from './components/ExpenseModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 
 interface AgentApiResponse {
+  needsRetry?: boolean;
   transcript?: string;
   intent: string;
   detectedLanguage: string;
@@ -205,6 +207,8 @@ export default function App() {
   const [notchExpanded, setNotchExpanded] = useState(false);
   const [notchReply, setNotchReply] = useState<string | null>(null);
   const notchHideTimerRef = useRef<number | null>(null);
+  const retryCountRef = useRef(0);
+  const startAutoListenRef = useRef<(() => Promise<void>) | null>(null);
 
   // Mobile slide-over sidebar drawer
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -244,6 +248,69 @@ export default function App() {
     if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
     toastTimerRef.current = window.setTimeout(() => setToast(null), 2800);
   }, []);
+
+  // Optional desktop always-on-top Document Picture-in-Picture mini notch
+  const [pipContainer, setPipContainer] = useState<HTMLElement | null>(null);
+  const pipWindowRef = useRef<Window | null>(null);
+  const canPopOut = typeof window !== 'undefined' && 'documentPictureInPicture' in window;
+
+  const closePipWindow = useCallback(() => {
+    try {
+      pipWindowRef.current?.close();
+    } catch {
+      // ignore
+    }
+    pipWindowRef.current = null;
+    setPipContainer(null);
+  }, []);
+
+  const togglePipWindow = useCallback(async () => {
+    if (pipWindowRef.current) {
+      closePipWindow();
+      return;
+    }
+    try {
+      const dpi = (
+        window as unknown as {
+          documentPictureInPicture?: {
+            requestWindow: (opts: { width: number; height: number }) => Promise<Window>;
+          };
+        }
+      ).documentPictureInPicture;
+      if (!dpi) return;
+      const win = await dpi.requestWindow({ width: 490, height: 300 });
+      pipWindowRef.current = win;
+      win.document.documentElement.dataset.theme = appTheme;
+
+      // Mirror app stylesheets into floating mini window
+      for (const sheet of Array.from(document.querySelectorAll('link[rel="stylesheet"], style'))) {
+        win.document.head.appendChild(sheet.cloneNode(true));
+      }
+      win.document.body.className = 'liquid-backdrop m-0 overflow-hidden text-white';
+      const mount = win.document.createElement('div');
+      mount.id = 'nova-pip-root';
+      mount.style.width = '100%';
+      mount.style.height = '100%';
+      win.document.body.appendChild(mount);
+      setPipContainer(mount);
+      setNotchExpanded(true);
+
+      win.addEventListener('pagehide', () => {
+        pipWindowRef.current = null;
+        setPipContainer(null);
+      });
+    } catch {
+      showToast('Floating window is not supported in this browser tab.');
+    }
+  }, [appTheme, closePipWindow, showToast]);
+
+  useEffect(() => {
+    if (pipWindowRef.current) {
+      pipWindowRef.current.document.documentElement.dataset.theme = appTheme;
+    }
+  }, [appTheme]);
+
+  useEffect(() => () => closePipWindow(), [closePipWindow]);
 
   const flashNotchReply = useCallback((text: string) => {
     setNotchReply(text);
@@ -309,7 +376,10 @@ export default function App() {
           setFolderPermission('connected');
           const fromDisk = await readLedgerFromFolder(savedHandle);
           if (fromDisk && active && fromDisk.updatedAt > loadFromLocalStorage().updatedAt) {
-            setData(fromDisk);
+            setData((prev) => ({
+              ...fromDisk,
+              messages: prev.messages,
+            }));
             saveToLocalStorage(fromDisk);
           }
         } else {
@@ -352,6 +422,8 @@ export default function App() {
     };
   }, [data, activeWeekStart, folderPermission]);
 
+  const ttsCacheRef = useRef<Map<string, string>>(new Map());
+
   const stopSpeaking = useCallback(() => {
     if (audioRef.current) {
       audioRef.current.pause();
@@ -373,19 +445,30 @@ export default function App() {
                 ? data.settings.languagePreference
                 : 'ne-NP');
 
-        const payload = await fetchApiJson<{ audioBase64?: string; mimeType?: string }>(
-          '/api/tts',
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ text, languageCode: resolvedLang }),
-          },
-          'Could not generate spoken audio.',
-          1
-        );
+        const cacheKey = `${resolvedLang}::${text.trim()}`;
+        let audioSrc = ttsCacheRef.current.get(cacheKey);
+
+        if (!audioSrc) {
+          const payload = await fetchApiJson<{ audioBase64?: string; mimeType?: string }>(
+            '/api/tts',
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ text, languageCode: resolvedLang }),
+            },
+            'Could not generate spoken audio.',
+            1
+          );
+          audioSrc = `data:${payload.mimeType || 'audio/wav'};base64,${payload.audioBase64}`;
+          if (ttsCacheRef.current.size >= 24) {
+            const oldest = ttsCacheRef.current.keys().next().value;
+            if (oldest) ttsCacheRef.current.delete(oldest);
+          }
+          ttsCacheRef.current.set(cacheKey, audioSrc);
+        }
 
         await new Promise<void>((resolve) => {
-          const audio = new Audio(`data:${payload.mimeType || 'audio/wav'};base64,${payload.audioBase64}`);
+          const audio = new Audio(audioSrc);
           audioRef.current = audio;
           audio.onended = () => {
             setSpeakingMessageId(null);
@@ -407,6 +490,56 @@ export default function App() {
     },
     [data.settings.languagePreference, data.settings.voiceLanguage, showToast, stopSpeaking]
   );
+
+  // Pre-warm the instant wake greeting audio in browser memory when wake mode is active
+  useEffect(() => {
+    if (!data.settings.wakeWordEnabled || !data.settings.speakReplies || !isOnline) return;
+    const lang = data.settings.voiceLanguage || 'ne-NP';
+    const addressAs = data.settings.addressAs || 'sir';
+    const h = addressAs === 'mam' ? "ma'am" : 'sir';
+    const phrase =
+      lang === 'ne-NP'
+        ? `Namaste ${h}! Aaja ko din kasto rahyo? Aaja kehi kharcha garnu bhayo?`
+        : lang === 'hi-IN'
+          ? `Namaste ${h}! Aaj ka din kaisa raha? Aaj kuch kharch kiya kya?`
+          : `Hello ${h}! How was your day? Did you spend anything today?`;
+    const resolvedLang = lang === 'auto' ? 'en-US' : lang;
+    const cacheKey = `${resolvedLang}::${phrase}`;
+    if (ttsCacheRef.current.has(cacheKey)) return;
+
+    fetch('/api/tts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: phrase, languageCode: resolvedLang }),
+    })
+      .then(async (res) => {
+        if (!res.ok) return;
+        const ct = res.headers.get('content-type') || '';
+        if (!ct.includes('application/json')) return;
+        const p = (await res.json()) as { audioBase64?: string; mimeType?: string };
+        if (p.audioBase64) {
+          ttsCacheRef.current.set(
+            cacheKey,
+            `data:${p.mimeType || 'audio/wav'};base64,${p.audioBase64}`
+          );
+        }
+      })
+      .catch(() => {});
+  }, [
+    data.settings.wakeWordEnabled,
+    data.settings.speakReplies,
+    data.settings.voiceLanguage,
+    data.settings.addressAs,
+    isOnline,
+  ]);
+
+  // Ask notification permission once when wake word is enabled so hidden tabs can alert the user
+  useEffect(() => {
+    if (!data.settings.wakeWordEnabled) return;
+    if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+      Notification.requestPermission().catch(() => {});
+    }
+  }, [data.settings.wakeWordEnabled]);
 
   useEffect(() => {
     return () => stopSpeaking();
@@ -507,12 +640,19 @@ export default function App() {
 
   const handleSendText = useCallback(
     async (text: string) => {
+      const addressAs = data.settings.addressAs || 'sir';
       if (!navigator.onLine) {
-        const offline = parseOfflineExpenses(text, getTodayStr(), data.settings.currency);
+        const offline = parseOfflineExpenses(
+          text,
+          getTodayStr(),
+          data.settings.currency,
+          data.settings.voiceLanguage,
+          addressAs
+        );
         applyAgentResult(text, 'text', {
           intent: offline.expensesToAdd.length > 0 ? 'record_expense' : 'chat',
           detectedLanguage: 'Offline',
-          languageCode: 'en-US',
+          languageCode: data.settings.voiceLanguage || 'en-US',
           reply: offline.reply,
           expensesToAdd: offline.expensesToAdd,
           expenseIdsToDelete: [],
@@ -536,6 +676,7 @@ export default function App() {
               weeklyBudget: 0,
               languagePreference: data.settings.languagePreference,
               voiceLanguage: data.settings.voiceLanguage,
+              addressAs,
               recentExpenses: weekExpenses,
               recentConversation: data.messages.slice(-6).map((m) => ({
                 role: m.role,
@@ -547,6 +688,7 @@ export default function App() {
           1
         );
 
+        retryCountRef.current = 0;
         applyAgentResult(text, 'text', payload);
       } catch (err) {
         appendErrorMsg(
@@ -561,6 +703,7 @@ export default function App() {
       appendErrorMsg,
       applyAgentResult,
       data.messages,
+      data.settings.addressAs,
       data.settings.currency,
       data.settings.languagePreference,
       data.settings.voiceLanguage,
@@ -568,12 +711,56 @@ export default function App() {
     ]
   );
 
+  const presentRetryPrompt = useCallback(
+    (replyText: string, languageCode: string) => {
+      const retryMsg: ChatMessage = {
+        id: createId('msg'),
+        role: 'assistant',
+        text: replyText,
+        timestamp: new Date().toISOString(),
+        detectedLanguage: languageCode,
+      };
+      setData((prev) => ({
+        ...prev,
+        messages: [...prev.messages, retryMsg],
+      }));
+
+      const shouldAutoRelisten = retryCountRef.current < 1;
+      if (shouldAutoRelisten) {
+        retryCountRef.current += 1;
+        if (notchHideTimerRef.current !== null) window.clearTimeout(notchHideTimerRef.current);
+        setNotchReply(replyText);
+        setNotchExpanded(true);
+        if (data.settings.speakReplies) {
+          void speakText(retryMsg.id, replyText, languageCode).then(() => {
+            void startAutoListenRef.current?.();
+          });
+        } else {
+          void startAutoListenRef.current?.();
+        }
+      } else {
+        retryCountRef.current = 0;
+        flashNotchReply(replyText);
+        if (data.settings.speakReplies) {
+          void speakText(retryMsg.id, replyText, languageCode);
+        }
+      }
+    },
+    [data.settings.speakReplies, flashNotchReply, speakText]
+  );
+
   const handleSendAudio = useCallback(
     async (audio: RecordedAudioResult) => {
+      const addressAs = data.settings.addressAs || 'sir';
+      const h = addressAs === 'mam' ? "ma'am" : 'sir';
+      const voiceLang = data.settings.voiceLanguage || 'ne-NP';
+
       if (!navigator.onLine) {
-        appendErrorMsg(
-          'You are offline right now, sir. Voice transcription needs internet, so please type amounts like "100 momo" or tap + to save offline.'
-        );
+        const offlineMsg =
+          voiceLang === 'ne-NP'
+            ? `Maaf garnus ${h}, ahile offline cha. Internet aaye pachi bolera save garna saknu huncha, ya type garera save garnus.`
+            : `You are offline right now, ${h}. Voice needs internet, so please type amounts like "100 momo" or tap + to save locally.`;
+        presentRetryPrompt(offlineMsg, voiceLang);
         return;
       }
 
@@ -593,6 +780,7 @@ export default function App() {
               weeklyBudget: 0,
               languagePreference: data.settings.languagePreference,
               voiceLanguage: data.settings.voiceLanguage,
+              addressAs,
               recentExpenses: weekExpenses,
               recentConversation: data.messages.slice(-6).map((m) => ({
                 role: m.role,
@@ -604,24 +792,35 @@ export default function App() {
           1
         );
 
+        if (payload.needsRetry) {
+          presentRetryPrompt(payload.reply, payload.languageCode || voiceLang);
+          return;
+        }
+
+        retryCountRef.current = 0;
         const spokenText = payload.transcript || audio.liveTranscript || '(Voice note)';
         applyAgentResult(spokenText, 'voice', payload);
-      } catch (err) {
-        appendErrorMsg(
-          err instanceof Error ? err.message : 'Voice transcription failed. Please try again.'
-        );
+      } catch {
+        const fallbackRetry =
+          voiceLang === 'ne-NP'
+            ? `Maaf garnus ${h}, maile ramro sanga sunina. Pheri ekchoti bhanna saknu huncha?`
+            : voiceLang === 'hi-IN'
+              ? `Maaf kijiye ${h}, main theek se sun nahi paya. Kya aap phir se bol sakte hain?`
+              : `Sorry ${h}, I couldn't hear that clearly. Can you please speak again, ${h}?`;
+        presentRetryPrompt(fallbackRetry, voiceLang);
       } finally {
         setIsAgentBusy(false);
       }
     },
     [
       activeWeekStart,
-      appendErrorMsg,
       applyAgentResult,
       data.messages,
+      data.settings.addressAs,
       data.settings.currency,
       data.settings.languagePreference,
       data.settings.voiceLanguage,
+      presentRetryPrompt,
       weekExpenses,
     ]
   );
@@ -634,12 +833,25 @@ export default function App() {
     onAutoStop: (result) => {
       void handleAutoStopRef.current(result);
     },
+    onSilenceTimeout: () => {
+      // Quietly go back to wake-word standby after 7s of no speech — no error, no stuck UI
+      retryCountRef.current = 0;
+      if (notchHideTimerRef.current !== null) window.clearTimeout(notchHideTimerRef.current);
+      setNotchReply(null);
+      setNotchExpanded(false);
+    },
   });
+
+  startAutoListenRef.current = async () => {
+    await recorder.startRecording({ autoStopOnSilence: true });
+  };
 
   const handleStartVoice = useCallback(
     async (autoStop = true) => {
       if (isAgentBusy || recorder.isRecording) return;
+      retryCountRef.current = 0;
       stopSpeaking();
+      if (notchHideTimerRef.current !== null) window.clearTimeout(notchHideTimerRef.current);
       setNotchReply(null);
       setNotchExpanded(true);
       await recorder.startRecording({ autoStopOnSilence: autoStop });
@@ -657,6 +869,8 @@ export default function App() {
   // Hands-free wake listener ("Hey NOVA", "Hello NOVA", "NOVA you there?", etc.)
   const handleWake = useCallback(
     (payload: { transcript: string; hasExpenseContent: boolean; languageCode: string; reply: string }) => {
+      retryCountRef.current = 0;
+      if (notchHideTimerRef.current !== null) window.clearTimeout(notchHideTimerRef.current);
       playWakeChime();
       setNotchExpanded(true);
 
@@ -666,8 +880,36 @@ export default function App() {
         return;
       }
 
-      const replyText = payload.reply || 'Yes sir, I’m listening. What did you spend today?';
+      const h = (data.settings.addressAs || 'sir') === 'mam' ? "ma'am" : 'sir';
+      const replyText =
+        payload.reply ||
+        (data.settings.voiceLanguage === 'ne-NP'
+          ? `Namaste ${h}! Aaja ko din kasto rahyo? Aaja kehi kharcha garnu bhayo?`
+          : `Hello ${h}! How was your day? Did you spend anything today?`);
       setNotchReply(replyText);
+
+      // If NOVA is in a background/minimized tab, fire an OS notification to pop back up!
+      if (
+        typeof document !== 'undefined' &&
+        document.hidden &&
+        typeof Notification !== 'undefined' &&
+        Notification.permission === 'granted'
+      ) {
+        try {
+          const notif = new Notification('NOVA Assistant', {
+            body: replyText,
+            icon: '/pwa-192x192.png',
+            tag: 'nova-wake',
+          });
+          notif.onclick = () => {
+            window.focus();
+            setNotchExpanded(true);
+            notif.close();
+          };
+        } catch {
+          // ignore
+        }
+      }
 
       const userMsg: ChatMessage = {
         id: createId('msg'),
@@ -697,7 +939,14 @@ export default function App() {
         void recorder.startRecording({ autoStopOnSilence: true });
       }
     },
-    [data.settings.speakReplies, handleSendText, recorder, speakText]
+    [
+      data.settings.addressAs,
+      data.settings.speakReplies,
+      data.settings.voiceLanguage,
+      handleSendText,
+      recorder,
+      speakText,
+    ]
   );
 
   const {
@@ -710,6 +959,7 @@ export default function App() {
     paused: recorder.isRecording || isAgentBusy || Boolean(speakingMessageId),
     languagePreference: data.settings.languagePreference,
     voiceLanguage: data.settings.voiceLanguage,
+    addressAs: data.settings.addressAs || 'sir',
     onWake: handleWake,
   });
 
@@ -775,12 +1025,14 @@ export default function App() {
 
   const handleGenerateSummary = useCallback(async () => {
     if (weekExpenses.length === 0) return;
+    const addressAs = data.settings.addressAs || 'sir';
 
     if (!navigator.onLine) {
       const offlineSummary = generateOfflineWeeklySummary(
         activeWeekStart,
         data.settings.currency,
-        weekExpenses
+        weekExpenses,
+        addressAs
       );
       setData((prev) => ({
         ...prev,
@@ -808,6 +1060,7 @@ export default function App() {
             currency: data.settings.currency,
             weeklyBudget: 0,
             languagePreference: data.settings.languagePreference,
+            addressAs,
             expenses: weekExpenses,
           }),
         },
@@ -830,6 +1083,7 @@ export default function App() {
     }
   }, [
     activeWeekStart,
+    data.settings.addressAs,
     data.settings.currency,
     data.settings.languagePreference,
     showToast,
@@ -923,7 +1177,10 @@ export default function App() {
   const handleImportJson = useCallback(
     async (file: File) => {
       const imported = await parseImportedJsonFile(file);
-      setData(imported);
+      setData((prev) => ({
+        ...imported,
+        messages: prev.messages.length > 0 ? prev.messages.slice(0, 1) : [],
+      }));
       saveToLocalStorage(imported);
       showToast(`Restored ${imported.expenses.length} expenses`);
     },
@@ -954,39 +1211,66 @@ export default function App() {
   };
 
   const isCurrentWeek = activeWeekStart === getWeekStart(getTodayStr());
+  const todayStr = getTodayStr();
+  const todayExpenses = useMemo(
+    () =>
+      weekExpenses
+        .filter((e) => e.date === todayStr)
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+    [weekExpenses, todayStr]
+  );
+  const loggedDaysCount = useMemo(
+    () => new Set(weekExpenses.map((e) => e.date)).size,
+    [weekExpenses]
+  );
+
+  const notchElement = (
+    <DynamicNotchPopup
+      expanded={Boolean(pipContainer) || notchExpanded}
+      isRecording={recorder.isRecording}
+      isBusy={isAgentBusy}
+      levels={recorder.levels}
+      liveTranscript={recorder.liveTranscript}
+      durationSec={recorder.durationSec}
+      wakeEnabled={data.settings.wakeWordEnabled}
+      wakeStatus={wakeStatus}
+      wakeLastHeard={wakeLastHeard}
+      wakeMicLevel={wakeMicLevel}
+      wakeError={wakeError}
+      latestReply={notchReply}
+      todayExpenses={todayExpenses}
+      currency={data.settings.currency}
+      loggedDaysCount={loggedDaysCount}
+      pipActive={Boolean(pipContainer)}
+      canPopOut={canPopOut}
+      onTogglePopOut={() => void togglePipWindow()}
+      onClose={() => {
+        if (notchHideTimerRef.current !== null) window.clearTimeout(notchHideTimerRef.current);
+        if (pipContainer) {
+          closePipWindow();
+        } else {
+          setNotchExpanded(false);
+        }
+      }}
+      onStartVoice={() => void handleStartVoice(true)}
+      onStopAndSaveVoice={() => void handleStopAndSaveVoice()}
+      onCancelVoice={() => {
+        recorder.cancelRecording();
+        if (!pipContainer) setNotchExpanded(false);
+      }}
+      onSendQuickText={(txt) => void handleSendText(txt)}
+      onOpenAddManual={() => {
+        setEditingExpense(null);
+        setModalDefaultDate(getTodayStr());
+        setModalOpen(true);
+      }}
+    />
+  );
 
   return (
     <div className="liquid-backdrop relative flex h-dvh w-full overflow-hidden text-white">
-      {/* Floating Top Liquid Glass Dynamic Notch Popup */}
-      <DynamicNotchPopup
-        expanded={notchExpanded}
-        isRecording={recorder.isRecording}
-        isBusy={isAgentBusy}
-        levels={recorder.levels}
-        liveTranscript={recorder.liveTranscript}
-        durationSec={recorder.durationSec}
-        wakeEnabled={data.settings.wakeWordEnabled}
-        wakeStatus={wakeStatus}
-        wakeLastHeard={wakeLastHeard}
-        wakeMicLevel={wakeMicLevel}
-        wakeError={wakeError}
-        latestReply={notchReply}
-        onExpandToggle={() => {
-          if (notchHideTimerRef.current !== null) window.clearTimeout(notchHideTimerRef.current);
-          setNotchExpanded((prev) => !prev);
-        }}
-        onClose={() => {
-          if (notchHideTimerRef.current !== null) window.clearTimeout(notchHideTimerRef.current);
-          setNotchExpanded(false);
-        }}
-        onStartVoice={() => void handleStartVoice(true)}
-        onStopAndSaveVoice={() => void handleStopAndSaveVoice()}
-        onCancelVoice={() => {
-          recorder.cancelRecording();
-          setNotchExpanded(false);
-        }}
-        onSendQuickText={(txt) => void handleSendText(txt)}
-      />
+      {/* Floating Top Liquid Glass Dynamic Notch Popup (or desktop PiP window) */}
+      {pipContainer ? createPortal(notchElement, pipContainer) : notchElement}
 
       {/* Desktop Frosted Sidebar */}
       <aside className="relative z-10 hidden md:flex w-56 shrink-0 flex-col border-r border-white/12 bg-black/20 backdrop-blur-2xl">

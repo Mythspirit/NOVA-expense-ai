@@ -41,11 +41,15 @@ export interface RecordedAudioResult {
 }
 
 const BAR_COUNT = 12;
+const NO_SPEECH_TIMEOUT_MS = 7000; // Stop listening cleanly if user stays silent for 7s
+const END_OF_SPEECH_SILENCE_MS = 2600; // Generous pause tolerance so sentences don't cut off
+const MIN_RECORDING_MS = 1800;
 
 export function useVoiceRecorder(
   languagePreference: string,
   options?: {
     onAutoStop?: (result: RecordedAudioResult) => void;
+    onSilenceTimeout?: () => void;
   }
 ) {
   const [isRecording, setIsRecording] = useState(false);
@@ -68,10 +72,13 @@ export function useVoiceRecorder(
   const autoStopEnabledRef = useRef(false);
   const onAutoStopRef = useRef(options?.onAutoStop);
   onAutoStopRef.current = options?.onAutoStop;
+  const onSilenceTimeoutRef = useRef(options?.onSilenceTimeout);
+  onSilenceTimeoutRef.current = options?.onSilenceTimeout;
 
-  // Silence-detection refs for hands-free auto-submit
+  // RMS silence-detection refs for hands-free auto-submit & 7s timeout
   const heardSpeechRef = useRef(false);
   const lastSoundAtRef = useRef(0);
+  const noiseFloorRef = useRef(0.012);
   const stoppingRef = useRef(false);
 
   const cleanupResources = useCallback(() => {
@@ -168,6 +175,24 @@ export function useVoiceRecorder(
     });
   }, [cleanupResources]);
 
+  const cancelRecording = useCallback(() => {
+    cancelledRef.current = true;
+    const recorder = mediaRecorderRef.current;
+    if (recorder && recorder.state !== 'inactive') {
+      try {
+        recorder.stop();
+      } catch {
+        cleanupResources();
+        setIsRecording(false);
+      }
+    } else {
+      cleanupResources();
+      setIsRecording(false);
+    }
+    setLiveTranscript('');
+    liveTranscriptRef.current = '';
+  }, [cleanupResources]);
+
   const startRecording = useCallback(
     async (opts?: { autoStopOnSilence?: boolean }) => {
       setError(null);
@@ -176,6 +201,7 @@ export function useVoiceRecorder(
       cancelledRef.current = false;
       stoppingRef.current = false;
       heardSpeechRef.current = false;
+      noiseFloorRef.current = 0.012;
       lastSoundAtRef.current = Date.now();
       autoStopEnabledRef.current = Boolean(opts?.autoStopOnSilence);
       chunksRef.current = [];
@@ -195,53 +221,103 @@ export function useVoiceRecorder(
         });
         mediaStreamRef.current = stream;
 
-        const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
         if (AudioCtx) {
           const audioCtx = new AudioCtx();
+          if (audioCtx.state === 'suspended') {
+            await audioCtx.resume().catch(() => {});
+          }
           const source = audioCtx.createMediaStreamSource(stream);
           const analyser = audioCtx.createAnalyser();
-          analyser.fftSize = 64;
-          analyser.smoothingTimeConstant = 0.7;
+          analyser.fftSize = 256;
+          analyser.smoothingTimeConstant = 0.65;
           source.connect(analyser);
 
           audioCtxRef.current = audioCtx;
           analyserRef.current = analyser;
 
-          const dataArray = new Uint8Array(analyser.frequencyBinCount);
-          const tick = () => {
-            if (!analyserRef.current || stoppingRef.current) return;
-            analyserRef.current.getByteFrequencyData(dataArray);
+          const freqArray = new Uint8Array(analyser.frequencyBinCount);
+          const timeArray = new Float32Array(analyser.fftSize);
 
-            let sum = 0;
+          const tick = () => {
+            if (!analyserRef.current || stoppingRef.current || cancelledRef.current) return;
+
+            // Visual level bars
+            analyserRef.current.getByteFrequencyData(freqArray);
             const nextLevels: number[] = [];
-            const step = Math.max(1, Math.floor(dataArray.length / BAR_COUNT));
+            const step = Math.max(1, Math.floor((freqArray.length * 0.5) / BAR_COUNT));
             for (let i = 0; i < BAR_COUNT; i++) {
-              const val = dataArray[Math.min(dataArray.length - 1, i * step)] ?? 0;
-              sum += val;
-              nextLevels.push(Math.max(0.14, Math.min(1, val / 170)));
+              const val = freqArray[Math.min(freqArray.length - 1, i * step)] ?? 0;
+              nextLevels.push(Math.max(0.14, Math.min(1, val / 160)));
             }
             setLevels(nextLevels);
 
-            const avg = sum / BAR_COUNT;
+            // True time-domain RMS for reliable voice detection (no mid-sentence dropouts!)
+            analyserRef.current.getFloatTimeDomainData(timeArray);
+            let sumSq = 0;
+            for (let i = 0; i < timeArray.length; i++) {
+              sumSq += timeArray[i] * timeArray[i];
+            }
+            const rms = Math.sqrt(sumSq / Math.max(1, timeArray.length));
             const now = Date.now();
-            if (avg > 18) {
+
+            // Track quiet noise floor before speech starts
+            if (!heardSpeechRef.current && rms < noiseFloorRef.current * 2.2) {
+              noiseFloorRef.current = noiseFloorRef.current * 0.94 + rms * 0.06;
+            }
+
+            const startThreshold = Math.max(0.018, Math.min(0.075, noiseFloorRef.current * 2.6 + 0.01));
+            const keepAliveThreshold = startThreshold * 0.62; // Lower sustain threshold so soft syllables keep recording alive
+
+            if (rms > (heardSpeechRef.current ? keepAliveThreshold : startThreshold)) {
               heardSpeechRef.current = true;
               lastSoundAtRef.current = now;
             }
 
-            // Smart auto-stop for hands-free "NOVA wake up" or Notch flow
-            if (
-              autoStopEnabledRef.current &&
-              heardSpeechRef.current &&
-              now - lastSoundAtRef.current > 2200 &&
-              now - startedAtRef.current > 1800
-            ) {
-              void finalizeRecording().then((result) => {
-                if (result && onAutoStopRef.current) {
-                  onAutoStopRef.current(result);
+            const elapsedMs = now - startedAtRef.current;
+
+            if (autoStopEnabledRef.current) {
+              // 1. User woke NOVA but stayed silent for 7 full seconds -> stop listening quietly
+              if (!heardSpeechRef.current && elapsedMs >= NO_SPEECH_TIMEOUT_MS) {
+                cancelledRef.current = true;
+                const rec = mediaRecorderRef.current;
+                if (rec && rec.state !== 'inactive') {
+                  try {
+                    rec.onstop = () => {
+                      chunksRef.current = [];
+                      setIsRecording(false);
+                      cleanupResources();
+                      onSilenceTimeoutRef.current?.();
+                    };
+                    rec.stop();
+                  } catch {
+                    setIsRecording(false);
+                    cleanupResources();
+                    onSilenceTimeoutRef.current?.();
+                  }
+                } else {
+                  setIsRecording(false);
+                  cleanupResources();
+                  onSilenceTimeoutRef.current?.();
                 }
-              });
-              return;
+                return;
+              }
+
+              // 2. User spoke and paused for 2.6s -> finalize and send to NOVA
+              if (
+                heardSpeechRef.current &&
+                now - lastSoundAtRef.current >= END_OF_SPEECH_SILENCE_MS &&
+                elapsedMs >= MIN_RECORDING_MS
+              ) {
+                void finalizeRecording().then((result) => {
+                  if (result && onAutoStopRef.current) {
+                    onAutoStopRef.current(result);
+                  }
+                });
+                return;
+              }
             }
 
             rafRef.current = requestAnimationFrame(tick);
@@ -277,7 +353,7 @@ export function useVoiceRecorder(
               setLiveTranscript(combined);
             };
             rec.onerror = () => {
-              // Gemini transcription remains primary
+              // Gemini transcription remains primary — stay silent
             };
             rec.start();
             recognitionRef.current = rec;
@@ -325,24 +401,6 @@ export function useVoiceRecorder(
     },
     [cleanupResources, finalizeRecording, languagePreference]
   );
-
-  const cancelRecording = useCallback(() => {
-    cancelledRef.current = true;
-    const recorder = mediaRecorderRef.current;
-    if (recorder && recorder.state !== 'inactive') {
-      try {
-        recorder.stop();
-      } catch {
-        cleanupResources();
-        setIsRecording(false);
-      }
-    } else {
-      cleanupResources();
-      setIsRecording(false);
-    }
-    setLiveTranscript('');
-    liveTranscriptRef.current = '';
-  }, [cleanupResources]);
 
   return {
     isRecording,

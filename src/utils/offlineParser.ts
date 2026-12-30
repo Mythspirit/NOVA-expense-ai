@@ -1,4 +1,5 @@
 import {
+  type AddressHonorific,
   type CurrencyCode,
   type ExpenseCategory,
   type ExpenseEntry,
@@ -77,7 +78,8 @@ export function parseOfflineExpenses(
   message: string,
   todayDate: string,
   currency: CurrencyCode,
-  voiceLanguage = 'ne-NP'
+  voiceLanguage = 'ne-NP',
+  addressAs: AddressHonorific = 'sir'
 ): {
   expensesToAdd: OfflineParsedExpense[];
   reply: string;
@@ -109,13 +111,15 @@ export function parseOfflineExpenses(
   }
 
   const isNepali = voiceLanguage.toLowerCase().startsWith('ne');
+  const h = addressAs === 'mam' ? "ma'am" : 'sir';
+  const hCap = addressAs === 'mam' ? "Ma'am" : 'Sir';
 
   if (expensesToAdd.length === 0) {
     return {
       expensesToAdd: [],
       reply: isNepali
-        ? 'Sir, ahile offline cha. "tshirt ma 100" jastai amount lekhnus ya + button thichnus, ma offline save garchu.'
-        : 'You are offline right now, sir. Type amounts like "1000 cloth, 100 momo" or use the + button to save locally.',
+        ? `${hCap}, ahile offline cha. "tshirt ma 100" jastai amount lekhnus ya + button thichnus, ma offline save garchu.`
+        : `You are offline right now, ${h}. Type amounts like "1000 cloth, 100 momo" or use the + button to save locally.`,
     };
   }
 
@@ -131,8 +135,8 @@ export function parseOfflineExpenses(
   return {
     expensesToAdd,
     reply: isNepali
-      ? `Huncha sir, ma expense save garchu (offline): ${listText} record bhayo (jamma ${formatMoney(total, currency)}).`
-      : `Saved offline, sir: ${listText} (total ${formatMoney(total, currency)}). Everything is stored on your phone.`,
+      ? `Huncha ${h}, ma expense save garchu (offline): ${listText} record bhayo (jamma ${formatMoney(total, currency)}).`
+      : `Saved offline, ${h}: ${listText} (total ${formatMoney(total, currency)}). Everything is stored on your phone.`,
   };
 }
 
@@ -142,8 +146,10 @@ export function parseOfflineExpenses(
 export function generateOfflineWeeklySummary(
   weekStart: string,
   currency: CurrencyCode,
-  expenses: ExpenseEntry[]
+  expenses: ExpenseEntry[],
+  addressAs: AddressHonorific = 'sir'
 ): WeeklySummary {
+  const hCap = addressAs === 'mam' ? "Ma'am" : 'Sir';
   const totalSpent = Math.round(expenses.reduce((sum, e) => sum + e.amount, 0) * 100) / 100;
   const byCategory: Record<string, number> = {};
   const byDay: Record<string, number> = {};
@@ -171,7 +177,7 @@ export function generateOfflineWeeklySummary(
       estimatedWeeklySavings,
       priority: (idx === 0 ? 'high' : idx === 1 ? 'medium' : 'low') as 'high' | 'medium' | 'low',
       reason: `${category} made up ${share}% of your spending this week.`,
-      actionTip: `Sir, try trimming ${category} by about 20% next week to save ${formatMoney(estimatedWeeklySavings, currency)}.`,
+      actionTip: `${hCap}, try trimming ${category} by about 20% next week to save ${formatMoney(estimatedWeeklySavings, currency)}.`,
     };
   });
 
@@ -189,7 +195,7 @@ export function generateOfflineWeeklySummary(
     topCategory,
     topDay,
     headline: `Offline summary: ${formatMoney(totalSpent, currency)} spent this week`,
-    overview: `Sir, your highest spending this week was on ${topCategory} (${formatMoney(byCategory[topCategory] ?? 0, currency)}). I suggest minimizing non-essential items in your top categories next week. Reconnect to the internet anytime for deeper analysis.`,
+    overview: `${hCap}, your highest spending this week was on ${topCategory} (${formatMoney(byCategory[topCategory] ?? 0, currency)}). I suggest minimizing non-essential items in your top categories next week. Reconnect to the internet anytime for deeper analysis.`,
     spendControlSuggestions: suggestions,
     positiveHabits:
       zeroDays > 0

@@ -116,11 +116,14 @@ export interface WeeklySummary {
   nextWeekFocus: string;
 }
 
+export type AddressHonorific = 'sir' | 'mam';
+
 export interface LedgerSettings {
   currency: CurrencyCode;
   weeklyBudget: number;
   languagePreference: string; // UI / default input language ('en-US' default)
   voiceLanguage: string; // Spoken & reply voice language ('ne-NP' default)
+  addressAs: AddressHonorific; // How NOVA addresses the user ('sir' | 'mam')
   speakReplies: boolean;
   wakeWordEnabled: boolean;
 }

@@ -45,21 +45,6 @@ export function isDirectoryPickerSupported(): boolean {
   return typeof window !== 'undefined' && typeof window.showDirectoryPicker === 'function';
 }
 
-function sanitizeMessages(rawMessages: unknown): LocalLedgerData['messages'] {
-  if (!Array.isArray(rawMessages)) return [];
-  return rawMessages.filter((m) => {
-    if (!m || typeof m !== 'object') return false;
-    const msg = m as { isError?: boolean; text?: string };
-    if (msg.isError && typeof msg.text === 'string') {
-      const t = msg.text;
-      if (t.includes("Unexpected token '<'") || t.includes('is not valid JSON')) {
-        return false;
-      }
-    }
-    return true;
-  }) as LocalLedgerData['messages'];
-}
-
 export function loadFromLocalStorage(): LocalLedgerData {
   try {
     // Clear older v1 session containing stale budget/example conversation
@@ -78,7 +63,8 @@ export function loadFromLocalStorage(): LocalLedgerData {
         ...(parsed.settings ?? {}),
       },
       expenses: Array.isArray(parsed.expenses) ? parsed.expenses : [],
-      messages: sanitizeMessages(parsed.messages),
+      // Chats intentionally clear on every app reopen; only expenses, summaries, and settings persist.
+      messages: [],
       weeklySummaries: parsed.weeklySummaries && typeof parsed.weeklySummaries === 'object' ? parsed.weeklySummaries : {},
     };
   } catch {
@@ -88,7 +74,11 @@ export function loadFromLocalStorage(): LocalLedgerData {
 
 export function saveToLocalStorage(data: LocalLedgerData): void {
   try {
-    localStorage.setItem(LS_KEY, JSON.stringify(data));
+    const persisted: LocalLedgerData = {
+      ...data,
+      messages: [],
+    };
+    localStorage.setItem(LS_KEY, JSON.stringify(persisted));
   } catch {
     // Ignore storage quota issues
   }
@@ -188,7 +178,7 @@ export async function readLedgerFromFolder(
         ...(parsed.settings ?? {}),
       },
       expenses: Array.isArray(parsed.expenses) ? parsed.expenses : [],
-      messages: sanitizeMessages(parsed.messages),
+      messages: [],
       weeklySummaries: parsed.weeklySummaries && typeof parsed.weeklySummaries === 'object' ? parsed.weeklySummaries : {},
     };
   } catch {
@@ -203,10 +193,14 @@ export async function writeLedgerToFolder(
 ): Promise<{ filesWritten: string[] }> {
   const filesWritten: string[] = [];
 
-  // 1. Main complete database JSON
+  // 1. Main complete database JSON (expenses, summaries, settings — no chat history)
+  const persistedData: LocalLedgerData = {
+    ...data,
+    messages: [],
+  };
   const mainHandle = await handle.getFileHandle(DATA_FILENAME, { create: true });
   const mainWritable = await mainHandle.createWritable();
-  await mainWritable.write(JSON.stringify(data, null, 2));
+  await mainWritable.write(JSON.stringify(persistedData, null, 2));
   await mainWritable.close();
   filesWritten.push(DATA_FILENAME);
 
@@ -259,9 +253,13 @@ function triggerDownload(filename: string, content: string, mimeType: string): v
 
 export function downloadJsonBackup(data: LocalLedgerData): void {
   const stamp = new Date().toISOString().slice(0, 10);
+  const persisted: LocalLedgerData = {
+    ...data,
+    messages: [],
+  };
   triggerDownload(
     `pocket-ledger-backup-${stamp}.json`,
-    JSON.stringify(data, null, 2),
+    JSON.stringify(persisted, null, 2),
     'application/json'
   );
 }
@@ -309,7 +307,7 @@ export async function parseImportedJsonFile(file: File): Promise<LocalLedgerData
       ...(parsed.settings ?? {}),
     },
     expenses,
-    messages: Array.isArray(parsed.messages) ? parsed.messages : [],
+    messages: [],
     weeklySummaries:
       parsed.weeklySummaries && typeof parsed.weeklySummaries === 'object'
         ? parsed.weeklySummaries

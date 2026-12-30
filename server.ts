@@ -143,6 +143,13 @@ async function runWithRetry<T>(fn: () => Promise<T>, retries = 1): Promise<T> {
   throw lastErr;
 }
 
+function resolveHonorific(addressAs: unknown): { spoken: string; capitalized: string } {
+  const isMam = String(addressAs || '').toLowerCase() === 'mam';
+  return isMam
+    ? { spoken: "ma'am", capitalized: "Ma'am" }
+    : { spoken: 'sir', capitalized: 'Sir' };
+}
+
 async function processExpenseMessage(params: {
   message: string;
   todayDate: string;
@@ -151,6 +158,7 @@ async function processExpenseMessage(params: {
   weeklyBudget: number;
   languagePreference: string;
   voiceLanguage: string;
+  addressAs?: string;
   recentExpenses: IncomingExpense[];
   recentConversation: Array<{ role: string; text: string }>;
 }): Promise<AgentResponsePayload> {
@@ -161,9 +169,12 @@ async function processExpenseMessage(params: {
     currency,
     languagePreference,
     voiceLanguage,
+    addressAs,
     recentExpenses,
     recentConversation,
   } = params;
+
+  const honorific = resolveHonorific(addressAs);
 
   const weekExpensesText = recentExpenses.length
     ? recentExpenses
@@ -187,10 +198,10 @@ async function processExpenseMessage(params: {
   const effectiveReplyLang = voiceLanguage || languagePreference || 'ne-NP';
   const languageRule =
     effectiveReplyLang === 'ne-NP'
-      ? `ALWAYS write your "reply" field in natural, polite, everyday ROMANIZED NEPALI (written in English letters, NOT Devanagari script so it matches the user's style). Example style: "Huncha sir, ma expense save garchu! Aaja T-shirt ma Rs 100 record bhayo." Always set "languageCode" to "ne-NP". Even if the user writes in English or Nepali or mixed (e.g. "nova mailea aaja tshirt ma 100 rs kharcha garea"), respond warmly in Romanized Nepali addressing them respectfully as "sir".`
+      ? `ALWAYS write your "reply" field in natural, polite, everyday ROMANIZED NEPALI (written in English letters, NOT Devanagari script so it matches the user's style). Example style: "Huncha ${honorific.spoken}, ma expense save garchu! Aaja T-shirt ma Rs 100 record bhayo." Always set "languageCode" to "ne-NP". Even if the user writes in English or Nepali or mixed (e.g. "nova mailea aaja tshirt ma 100 rs kharcha garea"), respond warmly in Romanized Nepali addressing them respectfully as "${honorific.spoken}".`
       : effectiveReplyLang !== 'auto'
-        ? `ALWAYS write your "reply" field in the language corresponding to BCP-47 code "${effectiveReplyLang}", even if the user mixes languages.`
-        : `Detect the exact language/style the user wrote or spoke in (e.g., English, Hindi, Nepali, Romanized Nepali, Hinglish, Spanish, French, Japanese, Arabic, etc.) and write your "reply" field naturally in that SAME language.`;
+        ? `ALWAYS write your "reply" field in the language corresponding to BCP-47 code "${effectiveReplyLang}", addressing them respectfully as "${honorific.spoken}".`
+        : `Detect the exact language/style the user wrote or spoke in (e.g., English, Hindi, Nepali, Romanized Nepali, Hinglish, Spanish, French, Japanese, Arabic, etc.) and write your "reply" field naturally in that SAME language, addressing them respectfully as "${honorific.spoken}".`;
 
   const systemInstruction = `You are NOVA, a calm, sharp, multilingual personal expense-tracking assistant.
 
@@ -215,7 +226,7 @@ Rules:
 6. Set "newWeeklyBudget" to null (this tracker does not enforce weekly spending limits).
 7. If the user asks a question about their spending (totals, highest category, what to reduce), answer accurately using the numbers listed above—do NOT add any expense.
 8. ${languageRule}
-9. Keep "reply" concise (1–2 crisp sentences), warm, and respectful (addressing the user politely as "sir"). Confirm exactly what was logged and the updated total without mentioning any budget limit. Do not use markdown tables or asterisks.`;
+9. Keep "reply" concise (1–2 crisp sentences), warm, and respectful (ALWAYS address the user politely as "${honorific.spoken}" — NEVER use the opposite title). Confirm exactly what was logged and the updated total without mentioning any budget limit. Do not use markdown tables or asterisks.`;
 
   const responseSchema = {
     type: 'object',
@@ -349,6 +360,7 @@ function createApp() {
         weeklyBudget = 0,
         languagePreference = 'en-US',
         voiceLanguage = 'ne-NP',
+        addressAs = 'sir',
         recentExpenses = [],
         recentConversation = [],
       } = req.body ?? {};
@@ -367,6 +379,7 @@ function createApp() {
         weeklyBudget: Number(weeklyBudget) > 0 ? Number(weeklyBudget) : 0,
         languagePreference: String(languagePreference || 'en-US'),
         voiceLanguage: String(voiceLanguage || 'ne-NP'),
+        addressAs: String(addressAs || 'sir'),
         recentExpenses: Array.isArray(recentExpenses) ? recentExpenses : [],
         recentConversation: Array.isArray(recentConversation) ? recentConversation : [],
       });
@@ -394,18 +407,41 @@ function createApp() {
         weeklyBudget = 0,
         languagePreference = 'en-US',
         voiceLanguage = 'ne-NP',
+        addressAs = 'sir',
         recentExpenses = [],
         recentConversation = [],
       } = req.body ?? {};
 
+      const lang = String(voiceLanguage || 'ne-NP');
+      const honorific = resolveHonorific(addressAs);
+      const buildRetryPayload = () => {
+        const reply =
+          lang === 'ne-NP'
+            ? `Maile ramro sanga sunina ${honorific.spoken}. Kripaya feri bhannuhos na?`
+            : lang === 'hi-IN'
+              ? `Maine theek se nahi suna ${honorific.spoken}. Kripya phir se bolein?`
+              : `Can you please speak again, ${honorific.spoken}? I didn't hear that clearly.`;
+        return {
+          needsRetry: true,
+          transcript: '',
+          intent: 'chat',
+          detectedLanguage: lang === 'ne-NP' ? 'Nepali' : lang === 'hi-IN' ? 'Hindi' : 'English',
+          languageCode: lang === 'auto' ? 'en-US' : lang,
+          reply,
+          expensesToAdd: [],
+          expenseIdsToDelete: [],
+          newWeeklyBudget: null,
+        };
+      };
+
       if (typeof audioBase64 !== 'string' || audioBase64.length < 100) {
-        res.status(400).json({ error: 'Recorded audio was empty or too short. Please try again.' });
+        res.json(buildRetryPayload());
         return;
       }
 
       const cleanMime = String(mimeType).split(';')[0].trim() || 'audio/webm';
       const languageHint =
-        voiceLanguage === 'ne-NP'
+        lang === 'ne-NP'
           ? ' The speaker may be speaking Nepali, Romanized Nepali, or Nepali mixed with English (for example: "nova mailea aaja tshirt ma 100 rs kharcha garea"). Write Romanized Nepali or English clearly keeping exact numbers.'
           : languagePreference && languagePreference !== 'auto'
             ? ` The speaker may be using language code ${languagePreference}, or mixing with English.`
@@ -423,7 +459,7 @@ function createApp() {
             },
             {
               type: 'text',
-              text: `Transcribe this spoken expense note verbatim, keeping exact numbers, amounts, currency names, and original language words.${languageHint} Return only the transcript text.`,
+              text: `Transcribe this spoken expense note verbatim, keeping exact numbers, amounts, currency names, and original language words.${languageHint} If there is no clear speech, return an empty string. Return only the transcript text.`,
             },
           ],
           store: false,
@@ -431,10 +467,9 @@ function createApp() {
       );
 
       const transcript = transcriptionInteraction.output_text?.trim() || '';
-      if (!transcript) {
-        res.status(422).json({
-          error: 'Could not hear clear speech in that recording. Please speak closer to the microphone and try again.',
-        });
+      if (!transcript || transcript.length < 2) {
+        // Politely ask the user to repeat instead of throwing an error banner
+        res.json(buildRetryPayload());
         return;
       }
 
@@ -447,7 +482,8 @@ function createApp() {
         currency: validateCurrency(currency, 'NPR'),
         weeklyBudget: Number(weeklyBudget) > 0 ? Number(weeklyBudget) : 0,
         languagePreference: String(languagePreference || 'en-US'),
-        voiceLanguage: String(voiceLanguage || 'ne-NP'),
+        voiceLanguage: lang,
+        addressAs: String(addressAs || 'sir'),
         recentExpenses: Array.isArray(recentExpenses) ? recentExpenses : [],
         recentConversation: Array.isArray(recentConversation) ? recentConversation : [],
       });
@@ -475,8 +511,10 @@ function createApp() {
         currency = 'USD',
         weeklyBudget = 500,
         languagePreference = 'auto',
+        addressAs = 'sir',
         expenses = [],
       } = req.body ?? {};
+      const honorific = resolveHonorific(addressAs);
 
       const list: IncomingExpense[] = Array.isArray(expenses) ? expenses : [];
       if (list.length === 0) {
@@ -529,7 +567,7 @@ ${list.map((e) => `- ${e.date} | ${Number(e.amount).toFixed(2)} ${validCurrency}
 
 Instructions:
 - ${languageInstruction}
-- Address the user politely as "Sir" (or the natural respectful equivalent in their language) in the overview and advice—for example: "Sir, this week you spent most on Shopping. I suggest minimizing..."
+- Address the user politely as "${honorific.capitalized}" (ALWAYS use "${honorific.spoken}" — never the opposite title) in the overview and advice—for example: "${honorific.capitalized}, this week you spent most on Shopping. I suggest minimizing..."
 - Produce 2 to 4 concrete "spendControlSuggestions" targeting the highest discretionary categories where the user can realistically minimize spending. Every suggestion must use the exact currentSpent from Category Totals, propose a realistic lower suggestedWeeklyCap as an optional reduction target, and set estimatedWeeklySavings = currentSpent - suggestedWeeklyCap.
 - Include 2 short, encouraging "positiveHabits" grounded in the actual entries (e.g., low-spend days, controlled essentials).
 - Give one crisp "nextWeekFocus" sentence suggesting what to minimize next week.
@@ -658,6 +696,111 @@ Instructions:
     }
   });
 
+  // Fast in-memory cache for repeated short TTS replies (e.g., wake greetings)
+  const ttsCache = new Map<string, { audioBase64: string; mimeType: string }>();
+  const TTS_CACHE_MAX = 40;
+
+  async function synthesizeSpeech(text: string, languageCode: string) {
+    const cleanText = text.trim().slice(0, 1200);
+    const cleanLang = String(languageCode || 'ne-NP');
+    const cacheKey = `${cleanLang}::${cleanText}`;
+    const cached = ttsCache.get(cacheKey);
+    if (cached) return cached;
+
+    const interaction = await runWithRetry(() =>
+      audioAi.interactions.create({
+        model: 'gemini-3.8-flash-lite-tts',
+        input: [
+          {
+            type: 'text',
+            text: cleanText,
+            annotations: [
+              {
+                type: 'speech_metadata',
+                style: 'Warm, calm, clear personal finance assistant',
+              },
+            ],
+          },
+        ],
+        response_format: { type: 'audio' },
+        generation_config: {
+          speech_config: [
+            {
+              language: cleanLang,
+              voice: 'Kore',
+            },
+          ],
+        },
+        store: false,
+      })
+    );
+
+    const audio = interaction.output_audio;
+    if (!audio?.data) {
+      return null;
+    }
+
+    const result = {
+      audioBase64: audio.data,
+      mimeType: audio.mime_type || 'audio/wav',
+    };
+    if (ttsCache.size >= TTS_CACHE_MAX) {
+      const oldest = ttsCache.keys().next().value;
+      if (oldest) ttsCache.delete(oldest);
+    }
+    ttsCache.set(cacheKey, result);
+    return result;
+  }
+
+  // Instant phonetic matcher for any way of calling NOVA (zero LLM latency)
+  function matchWakePhrase(transcript: string): { triggered: boolean; hasExpenseContent: boolean } {
+    const raw = transcript.trim();
+    if (!raw) return { triggered: false, hasExpenseContent: false };
+    const lower = raw.toLowerCase();
+
+    // Matches English, Romanized Nepali/Hindi, Devanagari, and common phonetic mishearings
+    const novaWordRegex =
+      /(?:^|[\s,.'!?-])(nova+|nowa|noah|nava|noha|noba|nopa|novah|novaa|nova's|no\s*va|नोवा|नोभा|नोबा|नोआ|नोव)(?:$|[\s,.'!?-])/i;
+    const greetingWakeRegex =
+      /\b(hey|hello|hi|ok|okay|yo|suno|sun|listen|o|oh|wake\s*up|are\s*you\s*there|you\s*there|u\s*there)\b.{0,22}\b(nova+|nowa|noah|nava|noha|noba|novah|no\s*va)\b/i;
+
+    const triggered = novaWordRegex.test(raw) || greetingWakeRegex.test(lower);
+    if (!triggered) return { triggered: false, hasExpenseContent: false };
+
+    // Detect if the user ALREADY included an expense amount in the same sentence
+    const hasDigit = /\d+/.test(lower);
+    const hasExpenseWord =
+      /\b(spent|spend|paid|pay|bought|buy|cost|rs|rupee|rupees|npr|inr|dollar|dollars|kharcha|kharch|bhayo|diyo|liyo|momo|cloth|shirt|tshirt|t-shirt|travel|auto|bus|taxi|lunch|dinner|breakfast|chai|tea|coffee|food|grocery|groceries|hundred|thousand|fifty|twenty)\b/i.test(
+        lower
+      );
+    const hasExpenseContent = hasDigit || hasExpenseWord;
+
+    return { triggered: true, hasExpenseContent };
+  }
+
+  function getInstantWakeReply(
+    voiceLanguage: string,
+    addressAs: unknown = 'sir'
+  ): { reply: string; languageCode: string } {
+    const h = resolveHonorific(addressAs);
+    if (voiceLanguage === 'ne-NP') {
+      return {
+        reply: `Namaste ${h.spoken}! Aaja ko din kasto rahyo? Aaja kehi kharcha garnu bhayo?`,
+        languageCode: 'ne-NP',
+      };
+    }
+    if (voiceLanguage === 'hi-IN') {
+      return {
+        reply: `Namaste ${h.spoken}! Aaj ka din kaisa raha? Aaj kuch kharch kiya kya?`,
+        languageCode: 'hi-IN',
+      };
+    }
+    return {
+      reply: `Hello ${h.spoken}! How was your day? Did you spend anything today?`,
+      languageCode: voiceLanguage && voiceLanguage !== 'auto' ? voiceLanguage : 'en-US',
+    };
+  }
+
   app.post('/api/tts', async (req: Request, res: Response) => {
     if (!process.env.GEMINI_API_KEY) {
       res.status(500).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
@@ -665,56 +808,36 @@ Instructions:
     }
 
     try {
-      const { text, languageCode = 'en-US' } = req.body ?? {};
+      const { text, languageCode = 'ne-NP' } = req.body ?? {};
       if (typeof text !== 'string' || !text.trim()) {
         res.status(400).json({ error: 'Text is required for speech playback.' });
         return;
       }
 
-      const trimmed = text.trim().slice(0, 1200);
-      const interaction = await runWithRetry(() =>
-        audioAi.interactions.create({
-          model: 'gemini-3.8-flash-lite-tts',
-          input: [
-            {
-              type: 'text',
-              text: trimmed,
-              annotations: [
-                {
-                  type: 'speech_metadata',
-                  style: 'Warm, calm, clear personal finance assistant',
-                },
-              ],
-            },
-          ],
-          response_format: { type: 'audio' },
-          generation_config: {
-            speech_config: [
-              {
-                language: String(languageCode || 'en-US'),
-                voice: 'Kore',
-              },
-            ],
-          },
-          store: false,
-        })
-      );
-
-      const audio = interaction.output_audio;
-      if (!audio?.data) {
+      const audio = await synthesizeSpeech(text, String(languageCode || 'ne-NP'));
+      if (!audio) {
         res.status(502).json({ error: 'No audio was generated for this reply.' });
         return;
       }
 
-      res.json({
-        audioBase64: audio.data,
-        mimeType: audio.mime_type || 'audio/wav',
-      });
+      res.json(audio);
     } catch (err) {
       const payload = getApiErrorPayload(err);
       res.status(payload.status).json({ error: payload.message });
     }
   });
+
+  // Pre-warm both Sir and Ma'am wake greetings in background on server start
+  if (process.env.GEMINI_API_KEY) {
+    setTimeout(() => {
+      for (const h of ['sir', 'mam']) {
+        const ne = getInstantWakeReply('ne-NP', h);
+        synthesizeSpeech(ne.reply, ne.languageCode).catch(() => {});
+        const en = getInstantWakeReply('en-US', h);
+        synthesizeSpeech(en.reply, en.languageCode).catch(() => {});
+      }
+    }, 1200);
+  }
 
   app.post('/api/wake-check', async (req: Request, res: Response) => {
     if (!process.env.GEMINI_API_KEY) {
@@ -723,21 +846,28 @@ Instructions:
     }
 
     try {
-      const { audioBase64, mimeType = 'audio/webm', languagePreference = 'en-US', voiceLanguage = 'ne-NP' } = req.body ?? {};
-      if (typeof audioBase64 !== 'string' || audioBase64.length < 300) {
-        res.json({ triggered: false, transcript: '', hasExpenseContent: false, reply: '', languageCode: String(voiceLanguage || 'ne-NP') });
+      const {
+        audioBase64,
+        mimeType = 'audio/wav',
+        languagePreference = 'en-US',
+        voiceLanguage = 'ne-NP',
+        addressAs = 'sir',
+      } = req.body ?? {};
+      const lang = String(voiceLanguage || 'ne-NP');
+      if (typeof audioBase64 !== 'string' || audioBase64.length < 250) {
+        res.json({ triggered: false, transcript: '', hasExpenseContent: false, reply: '', languageCode: lang });
         return;
       }
 
-      const cleanMime = String(mimeType).split(';')[0].trim() || 'audio/webm';
+      const cleanMime = String(mimeType).split(';')[0].trim() || 'audio/wav';
       const languageHint =
-        voiceLanguage === 'ne-NP'
-          ? ' The speaker may use Nepali, Romanized Nepali (e.g. "nova mailea aaja tshirt ma 100 rs kharcha garea"), or English.'
+        lang === 'ne-NP'
+          ? ' The speaker may say "Hey Nova", "Hello Nova", "Nova wake up", "Nova you there?", or speak Nepali/Romanized Nepali/English.'
           : languagePreference && languagePreference !== 'auto'
-            ? ` Language hint: ${languagePreference} (may mix with English).`
-            : ' The speaker may use English, Hindi, Nepali, Hinglish, or another language.';
+            ? ` Language hint: ${languagePreference} (may say "Hey Nova" in English).`
+            : ' The speaker may say "Hey Nova", "Hello Nova", or speak English, Hindi, Nepali, or Hinglish.';
 
-      // Step 1: Accurate server-side transcription via gemini-3.5-transcribe
+      // Single fast transcription call (~0.6s) — no second slow LLM call!
       const trans = await audioAi.interactions.create({
         model: 'gemini-3.5-transcribe',
         input: [
@@ -748,7 +878,7 @@ Instructions:
           },
           {
             type: 'text',
-            text: `Transcribe any clear speech verbatim. If there is only silence, breathing, or background noise, return an empty string.${languageHint} Return only the transcript.`,
+            text: `Transcribe any clear speech verbatim. If only silence or background noise, return an empty string.${languageHint} Return only the transcript.`,
           },
         ],
         store: false,
@@ -756,58 +886,19 @@ Instructions:
 
       const transcript = (trans.output_text || '').trim();
       if (!transcript || transcript.length < 2) {
-        res.json({ triggered: false, transcript: '', hasExpenseContent: false, reply: '', languageCode: String(voiceLanguage || 'ne-NP') });
+        res.json({ triggered: false, transcript: '', hasExpenseContent: false, reply: '', languageCode: lang });
         return;
       }
 
-      const replyLangNote =
-        voiceLanguage === 'ne-NP'
-          ? 'Write "reply" in friendly, respectful ROMANIZED NEPALI (English letters), e.g., "Huncha sir, ma suniraheko chu! Aaja kati kharcha bhayo?" and set "languageCode" to "ne-NP".'
-          : `Match language "${voiceLanguage || languagePreference || 'en-US'}".`;
+      const match = matchWakePhrase(transcript);
+      const instant = getInstantWakeReply(lang, addressAs);
 
-      // Step 2: Fast semantic check for ANY way of calling NOVA (hey nova, hello nova, nova u there?, nova wake up, etc.)
-      const check = await ai.interactions.create({
-        model: 'gemini-helium',
-        input: `You are NOVA, a polite personal expense voice assistant.
-The user just said: "${transcript}"
-
-Determine:
-1. "triggered": true if the speaker is addressing NOVA in ANY natural way (e.g., "hey nova", "hello nova", "hi nova", "nova wake up", "nova you there?", "are you there nova", "ok nova", "suno nova", "o nova", "नोवा", "nava", "noah", "nowa", phonetic variants of Nova), OR speaking a direct expense command to NOVA (e.g. "nova mailea aaja tshirt ma 100 rs kharcha garea"). False if it is clearly unrelated background talk not aimed at NOVA.
-2. "hasExpenseContent": true if the utterance ALSO includes an expense amount/item to record (e.g., "hey nova spent 100 on momo", "nova mailea aaja tshirt ma 100 rs kharcha garea", "nova 50 travel").
-3. "languageCode": best BCP-47 code for replying (e.g. ne-NP, en-US, hi-IN).
-4. "reply": if triggered and NOT hasExpenseContent, write a short warm polite reply (1 sentence). ${replyLangNote}`,
-        generation_config: {
-          thinking_level: 'minimal',
-        },
-        response_format: {
-          type: 'text',
-          mime_type: 'application/json',
-          schema: {
-            type: 'object',
-            properties: {
-              triggered: { type: 'boolean' },
-              hasExpenseContent: { type: 'boolean' },
-              languageCode: { type: 'string' },
-              reply: { type: 'string' },
-            },
-            required: ['triggered', 'hasExpenseContent', 'languageCode', 'reply'],
-          },
-        },
-        store: false,
-      });
-
-      const parsed = JSON.parse(check.output_text?.trim() || '{}');
       res.json({
-        triggered: Boolean(parsed.triggered),
+        triggered: match.triggered,
         transcript,
-        hasExpenseContent: Boolean(parsed.hasExpenseContent),
-        languageCode: String(parsed.languageCode || voiceLanguage || 'ne-NP'),
-        reply: String(
-          parsed.reply ||
-            (voiceLanguage === 'ne-NP'
-              ? 'Huncha sir, ma suniraheko chu. Aaja kati kharcha bhayo?'
-              : 'Yes sir, I’m listening. What did you spend today?')
-        ),
+        hasExpenseContent: match.hasExpenseContent,
+        languageCode: instant.languageCode,
+        reply: match.triggered ? instant.reply : '',
       });
     } catch (err) {
       const payload = getApiErrorPayload(err);

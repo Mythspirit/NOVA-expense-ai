@@ -414,6 +414,36 @@ export function StorageView({
             </div>
           </div>
 
+          <div className="border-t border-white/15 pt-4">
+            <p className="text-xs font-medium text-white/80 mb-2">
+              How should NOVA address you?
+            </p>
+            <div className="grid grid-cols-2 gap-3 max-w-sm">
+              <button
+                type="button"
+                onClick={() => onUpdateSettings({ addressAs: 'sir' })}
+                className={`rounded-2xl px-4 py-2.5 text-sm font-semibold border transition-all ${
+                  (settings.addressAs || 'sir') === 'sir'
+                    ? 'border-white/75 bg-white text-zinc-950'
+                    : 'border-white/20 bg-white/[0.06] text-white/80 hover:bg-white/[0.14]'
+                }`}
+              >
+                Sir
+              </button>
+              <button
+                type="button"
+                onClick={() => onUpdateSettings({ addressAs: 'mam' })}
+                className={`rounded-2xl px-4 py-2.5 text-sm font-semibold border transition-all ${
+                  settings.addressAs === 'mam'
+                    ? 'border-white/75 bg-white text-zinc-950'
+                    : 'border-white/20 bg-white/[0.06] text-white/80 hover:bg-white/[0.14]'
+                }`}
+              >
+                Ma&apos;am
+              </button>
+            </div>
+          </div>
+
           <div className="flex items-center justify-between border-t border-white/15 pt-4">
             <div>
               <p className="text-sm font-medium text-white">Speak replies aloud</p>
